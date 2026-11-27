@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Slider-Crank Simulator</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #667085;
+    --line: #d5d9e0; --accent: #2563eb; --crank: #e0551f; --rod: #2563eb;
+    --piston: #94a3b8; --warn: #b42318;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12151b; --panel: #1b2029; --text: #e7eaf0; --muted: #98a2b3;
+      --line: #343b48; --accent: #60a5fa; --crank: #fb923c; --rod: #60a5fa;
+      --piston: #64748b; --warn: #f97066;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+         background: var(--bg); color: var(--text); }
+  main { max-width: 900px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 1.3rem; margin: 4px 0 2px; }
+  p.sub { margin: 0 0 14px; color: var(--muted); font-size: .9rem; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-bottom: 14px; }
+  .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px 22px; }
+  .ctrl label { display: flex; justify-content: space-between; font-size: .85rem; color: var(--muted); margin-bottom: 4px; }
+  .ctrl .row { display: flex; gap: 8px; align-items: center; }
+  .ctrl input[type=range] { flex: 1; accent-color: var(--accent); }
+  .ctrl input[type=number] { width: 78px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px;
+                              background: var(--bg); color: var(--text); }
+  .btns { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+  button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg);
+           color: var(--text); font-size: .9rem; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  canvas { width: 100%; display: block; }
+  .readouts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+  .ro { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .ro span { display: block; font-size: .75rem; color: var(--muted); }
+  .ro b { font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+  #warn { color: var(--warn); font-size: .9rem; margin-top: 8px; min-height: 1.2em; }
+  .eq { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .82rem; color: var(--muted); line-height: 1.6; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Slider-Crank Simulator</h1>
+  <p class="sub">Crank radius, connecting rod length and crank angle θ. Units in mm.</p>
+
+  <div class="card">
+    <div class="controls">
+      <div class="ctrl">
+        <label><span>Crank radius r</span><span>mm</span></label>
+        <div class="row"><input type="range" id="r_s" min="10" max="100" step="1"><input type="number" id="r_n" min="1" step="1"></div>
+      </div>
+      <div class="ctrl">
+        <label><span>Rod length l</span><span>mm</span></label>
+        <div class="row"><input type="range" id="l_s" min="40" max="300" step="1"><input type="number" id="l_n" min="1" step="1"></div>
+      </div>
+      <div class="ctrl">
+        <label><span>Crank angle θ</span><span>degrees</span></label>
+        <div class="row"><input type="range" id="t_s" min="0" max="360" step="0.5"><input type="number" id="t_n" step="0.5"></div>
+      </div>
+      <div class="ctrl">
+        <label><span>Speed</span><span>rpm</span></label>
+        <div class="row"><input type="range" id="w_s" min="1" max="120" step="1"><input type="number" id="w_n" min="1" step="1"></div>
+      </div>
+    </div>
+    <div class="btns">
+      <button class="primary" id="play">▶ Play</button>
+      <button id="reset">Reset</button>
+    </div>
+    <div id="warn"></div>
+  </div>
+
+  <div class="card"><canvas id="mech" height="340"></canvas></div>
+
+  <div class="card">
+    <div class="readouts">
+      <div class="ro"><span>Piston position x</span><b id="o_x">–</b></div>
+      <div class="ro"><span>Rod angle φ</span><b id="o_phi">–</b></div>
+      <div class="ro"><span>Stroke (2r)</span><b id="o_stroke">–</b></div>
+      <div class="ro"><span>Piston velocity v</span><b id="o_v">–</b></div>
+      <div class="ro"><span>Ratio l / r</span><b id="o_ratio">–</b></div>
+      <div class="ro"><span>Time in cycle</span><b id="o_cycle">–</b></div>
+    </div>
+  </div>
+    <p class="sub">2026 D4 Teknik Perancangan Konstruksi Mesin Polban</p>
+
+</main>
+
+<script>
+(function () {
+  const S = { r: 40, l: 120, th: 0, rpm: 20, playing: false };
+  const DEF = { r: 40, l: 120, th: 0, rpm: 20 };
+  const $ = id => document.getElementById(id);
+  const rad = d => d * Math.PI / 180;
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+  const pairs = { r: ['r_s', 'r_n'], l: ['l_s', 'l_n'], th: ['t_s', 't_n'], rpm: ['w_s', 'w_n'] };
+
+  function syncInputs(skip) {
+    for (const k in pairs) {
+      const [s, n] = pairs[k];
+      if (skip !== s) $(s).value = S[k];
+      if (skip !== n) $(n).value = +(+S[k]).toFixed(1);
+    }
+  }
+  for (const k in pairs) {
+    pairs[k].forEach(id => {
+      $(id).addEventListener('input', e => {
+        const v = parseFloat(e.target.value);
+        if (isNaN(v)) return;
+        S[k] = v;
+        if (k === 'th') S.th = ((S.th % 360) + 360) % 360;
+        syncInputs(id);
+        render();
+      });
+    });
+  }
+
+  function calc() {
+    const { r, l } = S, t = rad(S.th);
+    const root = l * l - r * r * Math.sin(t) ** 2;
+    if (!(r > 0) || !(l > 0) || l <= r || root <= 0) return null;
+    const sq = Math.sqrt(root);
+    const x = r * Math.cos(t) + sq;
+    const phi = Math.asin(r * Math.sin(t) / l);
+    const dxdt = -r * Math.sin(t) - (r * r * Math.sin(t) * Math.cos(t)) / sq;
+    const w = S.rpm * 2 * Math.PI / 60;
+    return { x, phi, dxdt, v: dxdt * w, t };
+  }
+
+  function setup(c) {
+    const dpr = window.devicePixelRatio || 1;
+    if (!c.dataset.h) c.dataset.h = c.getAttribute('height');   // remember the original CSS height
+    const w = c.clientWidth, h = parseInt(c.dataset.h, 10);
+    c.style.height = h + 'px';                                  // keep layout height fixed
+    c.width = w * dpr; c.height = h * dpr;
+    const g = c.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    return { g, w, h };
+  }
+
+  function pal() {
+    const dark = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches;
+    return dark ? {
+      paper: '#1a202b', grid: 'rgba(148,163,184,.10)', grid2: 'rgba(148,163,184,.22)',
+      dial: '#8b95a7', dialTxt: '#a7b0c0',
+      bodyA: '#aab3c0', bodyB: '#5d6675', bodyEdge: '#2b313c', slot: '#0e1218',
+      brassA: '#e8c777', brassB: '#a8801f', brassEdge: '#6b4f0c',
+      crank: '#2fb59b', crankEdge: '#0d5d4e', crankHi: 'rgba(255,255,255,.28)',
+      rod: '#8b5cf6', rodEdge: '#4c2a9e', rodHi: 'rgba(255,255,255,.30)',
+      dim: '#f08a6b', tagBg: '#0b0f16', tagTxt: '#f1f5f9'
+    } : {
+      paper: '#f4f0e4', grid: 'rgba(120,150,170,.20)', grid2: 'rgba(90,125,150,.34)',
+      dial: '#4b5563', dialTxt: '#374151',
+      bodyA: '#f3f4f6', bodyB: '#9aa3af', bodyEdge: '#4b5563', slot: '#1f2937',
+      brassA: '#f2d98a', brassB: '#c79a2b', brassEdge: '#7a5a10',
+      crank: '#1fa58c', crankEdge: '#0b5446', crankHi: 'rgba(255,255,255,.32)',
+      rod: '#8b5cf6', rodEdge: '#4c1d95', rodHi: 'rgba(255,255,255,.35)',
+      dim: '#b4401e', tagBg: '#1f2937', tagTxt: '#ffffff'
+    };
+  }
+
+  function rrect(g, x, y, w, h, r) {
+    r = Math.max(0, Math.min(r, w / 2, h / 2));
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.lineTo(x + w - r, y); g.arcTo(x + w, y, x + w, y + r, r);
+    g.lineTo(x + w, y + h - r); g.arcTo(x + w, y + h, x + w - r, y + h, r);
+    g.lineTo(x + r, y + h); g.arcTo(x, y + h, x, y + h - r, r);
+    g.lineTo(x, y + r); g.arcTo(x, y, x + r, y, r);
+    g.closePath();
+  }
+
+  function capsule(g, x1, y1, x2, y2, width, fill, edge, hi) {
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    g.strokeStyle = edge; g.lineWidth = width + 4;
+    g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+    g.strokeStyle = fill; g.lineWidth = width;
+    g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+    // soft highlight along the upper side
+    const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1;
+    let nx = -dy / len, ny = dx / len;
+    if (ny > 0) { nx = -nx; ny = -ny; }
+    const o = width * 0.2;
+    g.strokeStyle = hi; g.lineWidth = Math.max(1.5, width * 0.22);
+    g.beginPath(); g.moveTo(x1 + nx * o, y1 + ny * o); g.lineTo(x2 + nx * o, y2 + ny * o); g.stroke();
+  }
+
+  function bolt(g, x, y, R) {
+    const gr = g.createRadialGradient(x - R * 0.3, y - R * 0.3, R * 0.1, x, y, R);
+    gr.addColorStop(0, '#ffffff'); gr.addColorStop(1, '#8d96a3');
+    g.fillStyle = gr; g.strokeStyle = '#2b313c'; g.lineWidth = 1.5;
+    g.beginPath(); g.arc(x, y, R, 0, Math.PI * 2); g.fill(); g.stroke();
+    g.fillStyle = '#4b5563';
+    g.beginPath(); g.arc(x, y, R * 0.38, 0, Math.PI * 2); g.fill();
+  }
+
+  function tag(g, P, x, y, txt) {
+    rrect(g, x - 11, y - 11, 22, 22, 5);
+    g.fillStyle = P.tagBg; g.fill();
+    g.fillStyle = P.tagTxt; g.font = 'bold 12px system-ui';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(txt, x, y + 0.5);
+  }
+
+  function drawMech(res) {
+    const { g, w, h } = setup($('mech'));
+    if (!res || w < 80) return;
+    const P = pal();
+    const { r, l } = S;
+    const m = 44, pw = 40, bh = 42;
+    const sc = Math.max(0.05, Math.min((w - 87 - m) / (l + 2 * r), (h - 60 - 2 * m) / (2 * r)));
+    const dialR = r * sc + m;
+    const ox = 30 + dialR, cy = h / 2;
+    const X = mm => ox + mm * sc;
+
+    const pin = { x: X(r * Math.cos(res.t)), y: cy - r * Math.sin(res.t) * sc };
+    const pist = { x: X(res.x), y: cy };
+
+    // graph-paper background
+    g.fillStyle = P.paper; g.fillRect(0, 0, w, h);
+    g.lineWidth = 1;
+    for (let i = 0; i * 12 <= w; i++) {
+      g.strokeStyle = i % 5 === 0 ? P.grid2 : P.grid;
+      g.beginPath(); g.moveTo(i * 12 + 0.5, 0); g.lineTo(i * 12 + 0.5, h); g.stroke();
+    }
+    for (let j = 0; j * 12 <= h; j++) {
+      g.strokeStyle = j % 5 === 0 ? P.grid2 : P.grid;
+      g.beginPath(); g.moveTo(0, j * 12 + 0.5); g.lineTo(w, j * 12 + 0.5); g.stroke();
+    }
+
+    // angle dial around the crank shaft
+    g.strokeStyle = P.dial; g.fillStyle = P.dialTxt; g.lineWidth = 1.2;
+    g.beginPath(); g.arc(ox, cy, dialR, 0, Math.PI * 2); g.stroke();
+    g.font = '10px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    for (let d = 0; d < 360; d += 5) {
+      const a = rad(d), len = d % 30 === 0 ? 10 : d % 10 === 0 ? 6 : 3.5;
+      g.lineWidth = d % 30 === 0 ? 1.4 : 1;
+      g.beginPath();
+      g.moveTo(ox + Math.cos(a) * (dialR - len), cy - Math.sin(a) * (dialR - len));
+      g.lineTo(ox + Math.cos(a) * dialR, cy - Math.sin(a) * dialR);
+      g.stroke();
+      if (d % 30 === 0 && d !== 0) {
+        g.fillText(d + '°', ox + Math.cos(a) * (dialR + 14), cy - Math.sin(a) * (dialR + 14));
+      }
+    }
+    // marker showing the current angle on the dial
+    g.fillStyle = P.crank;
+    g.beginPath();
+    g.arc(ox + Math.cos(res.t) * dialR, cy - Math.sin(res.t) * dialR, 4, 0, Math.PI * 2);
+    g.fill();
+
+    // metallic guide body with a dark slot
+    const x0 = ox - 26, xr = X(l + r) + pw / 2 + 30;
+    const bg = g.createLinearGradient(0, cy - bh / 2, 0, cy + bh / 2);
+    bg.addColorStop(0, P.bodyA); bg.addColorStop(1, P.bodyB);
+    rrect(g, x0, cy - bh / 2, xr - x0, bh, bh / 2);
+    g.fillStyle = bg; g.fill();
+    g.strokeStyle = P.bodyEdge; g.lineWidth = 1.5; g.stroke();
+
+    const sx0 = X(l - r) - pw / 2 - 10, sx1 = X(l + r) + pw / 2 + 10;
+    rrect(g, sx0, cy - 8, sx1 - sx0, 16, 8);
+    g.fillStyle = P.slot; g.fill();
+
+    bolt(g, xr - 11, cy, 3.5);
+    if (sx0 - 12 > x0 + 10) bolt(g, sx0 - 12, cy, 3.5);
+
+    // dead-centre markers (static) 
+
+ 
+
+    // sliding block
+    const pg = g.createLinearGradient(0, cy - 14, 0, cy + 14);
+    pg.addColorStop(0, P.brassA); pg.addColorStop(1, P.brassB);
+    rrect(g, pist.x - pw / 2, cy - 14, pw, 28, 4);
+    g.fillStyle = pg; g.fill();
+    g.strokeStyle = P.brassEdge; g.lineWidth = 1.5; g.stroke();
+
+    // crank, then rod on top
+    capsule(g, ox, cy, pin.x, pin.y, 20, P.crank, P.crankEdge, P.crankHi);
+    capsule(g, pin.x, pin.y, pist.x, pist.y, 16, P.rod, P.rodEdge, P.rodHi);
+
+    // pins
+    bolt(g, ox, cy, 7.5);
+    bolt(g, pin.x, pin.y, 7);
+    bolt(g, pist.x, pist.y, 7);
+
+    // point tags
+    tag(g, P, ox - 30, cy + 34, 'O');
+    tag(g, P, pin.x - 22, pin.y - 18, 'A');
+    tag(g, P, pist.x + 18, cy - 34, 'B');
+  }
+
+  function render() {
+    const res = calc();
+    $('warn').textContent = res ? '' : 'Rod length l must be greater than crank radius r for the mechanism to turn.';
+    if (res) {
+      $('o_x').textContent = res.x.toFixed(2) + ' mm';
+      $('o_phi').textContent = (res.phi * 180 / Math.PI).toFixed(2) + '°';
+      $('o_stroke').textContent = (2 * S.r).toFixed(1) + ' mm';
+      $('o_v').textContent = (res.v / 1000).toFixed(3) + ' m/s';
+      $('o_ratio').textContent = (S.l / S.r).toFixed(2);
+    }
+    const period = 60 / S.rpm;
+    $('o_cycle').textContent = (S.th / 360 * period).toFixed(3) + ' s';
+    drawMech(res);
+  }
+
+  let last = 0;
+  function tick(ts) {
+    if (S.playing) {
+      const dt = last ? (ts - last) / 1000 : 0;
+      const next = S.th + S.rpm * 6 * dt;     // rpm * 360/60 deg per second
+      S.th = next % 360;
+      syncInputs();
+      render();
+    }
+    last = ts;
+    requestAnimationFrame(tick);
+  }
+
+  $('play').addEventListener('click', () => {
+    S.playing = !S.playing;
+    $('play').textContent = S.playing ? '⏸ Pause' : '▶ Play';
+    last = 0;
+  });
+  $('reset').addEventListener('click', () => {
+    Object.assign(S, DEF); S.playing = false;
+    $('play').textContent = '▶ Play';
+    syncInputs(); render();
+  });
+  window.addEventListener('resize', render);
+
+  syncInputs(); render(); requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
